@@ -1,0 +1,241 @@
+# The Guide
+
+_How `agent-personas` structures domain-agnostic agentic workflows through plain markdown contracts, why it avoids orchestration glue, and how to extend its base roster with workspace profiles, role addenda, custom personas, and external skill packs._
+
+Most multi-agent setups collapse for the same reason: one prompt tries to research, plan, build, and grade its own work, then bakes a single team's tech stack directly into the prompt text. Weeks later the workflow drifts, reviewers rubber-stamp their own edits, and moving to a different domain means rewriting everything from scratch.
+
+`agent-personas` solves this as an extensible base framework. It ships four seasoned base personas separated cleanly on disk, connects every handoff through one simple mechanism, and loads all domain rules at runtime from `.agents/profile.md`, role addenda, custom personas, and external skill packs.
+
+**Today, we cover:**
+
+1. **How the framework works.** Plain markdown contracts, the four-layer authority chain, and separated write scopes.
+2. **Handoffs and verification.** Shared slugs, routing edges, loop limits, and real gate output.
+3. **Personas.** The six required parts, why named handles work, and how to extend or add roles.
+4. **Skills and external pack repos.** Ranked ladders, `SKILL.md` anatomy, primary canon, and the Pack Repo Contract.
+5. **The profile and harness mapping.** Workspace config, personal skills across repos, and relative symlinks.
+6. **Anti-patterns.** Eight concrete ways persona systems drift.
+
+---
+
+# 1. How the framework works
+
+**This framework coordinates specialized agent roles through plain markdown files on disk, with no workflow engine, state schema, or automatic dispatcher.**
+
+Out of the box it ships four base personas—researcher, planner, implementer, and reviewer—alongside extension points for workspace profiles, role addenda (`.ext.md`), custom local personas, and external skill packs. Hardcoding an orchestrator ties your process to one harness and one discipline. Plain markdown roles and disk artifacts run inside Claude Code, Cursor, Codex, Copilot, Gemini CLI, or a plain chat window, and adapt cleanly to any discipline.
+
+## The authority chain
+
+Every document defers upward so models stop resolving conflicts by whichever instruction appeared last in context:
+
+```text
+house rules          (AGENTS.md / CLAUDE.md)    ← wins over everything
+   ↑
+workspace profile    (.agents/profile.md)       ← gates, lenses, paths, hazards
+   ↑
+persona              (personas/*.md)            ← role, workflow, output contract
+   ↑
+skill                (skills/*/SKILL.md)        ← rubric for one dimension
+```
+
+More specific and local rules win. Between overlapping skills, a narrow craft rubric overrides a broad structure rubric on domain specifics and yields to it on overall organization. Truth, safety, and trust never yield to style; when a house rule is wrong, follow it and state your disagreement plainly instead of routing around it silently.
+
+## Separated write scopes
+
+```text
+   kevin                              santiago                  jake / a human                    holt
+   ─────                              ────────                  ──────────────                    ────
+   vets primary sources           ↔   presses on why       →    builds the work        →          spec gate
+   tests counterarguments             scopes & checks deps      proves it against gates           multi-lens review
+   optionally codifies skills/roles   writes the spec           flags what can't be verified      verifies Definition of Done
+        │                                  │                            │                              │
+        ▼                                  ▼                            ▼                              ▼
+   docs/research/<date>-<slug>.md     docs/specs/<slug>.md        the deliverable           docs/reviews/<date>-<slug>.md
+   new skill or local persona ────────────────────────────────────────────────────────────► reviewed by holt
+```
+
+In the default base roster, Kevin writes research briefs (`docs/research/`) and optionally authors brand-new skills (`<skills path>/<name>/`, default `.agents/skills/`) or brand-new workspace-local personas (`.agents/personas/<role>.md` + `.agents/commands/<name>.md`). Santiago writes specs (or inline plans when `Specs: none` is set) and hands deep, time-box-breaking unknowns—such as market research or regulatory checks—to Kevin under the same slug. Holt writes reviews. Only Jake edits workspace deliverables or existing skills and personas.
+
+Every custom persona you add follows the same rule: declare its own write directory and never let one role both alter a deliverable and sign off on it.
+
+---
+
+# 2. Handoffs and verification
+
+## The slug is the edge
+
+One kebab-case slug links every artifact across an initiative so `ls` alone reconstructs the full history:
+
+```text
+docs/INDEX.md                                      ← generated by .agents/templates/docs-index.sh
+docs/research/2026-08-08-q3-onboarding-kit.md
+docs/specs/q3-onboarding-kit.md
+docs/reviews/2026-08-09-q3-onboarding-kit.md
+docs/reviews/2026-08-14-q3-onboarding-kit-2.md     ← second round, same slug
+feature/q3-onboarding-kit                          ← branch or working folder
+```
+
+`install.sh` ships `.agents/templates/docs-index.sh` out of the box. Kevin, Santiago, and Holt run it automatically after writing to `docs/` to keep `docs/INDEX.md` (grouped by slug with status and latest verdict) in sync without hand-editing; `--check` verifies sync in CI or review. When no spec exists, the reviewer invents a slug and states plainly that it did.
+
+## Routing edges and loop limits
+
+Personas recommend who acts next and what context travels across the edge; you remain the scheduler. Override or extend this default table in `.agents/profile.md`'s **Handoffs** section when you add custom roles:
+
+| From     | On                                                                    | To              | Carries                                                                                                                                                                    |
+| -------- | --------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| kevin    | brief answering a planning question or proposing workspace changes    | santiago        | brief path, slug, thesis, counterarguments, gaps, **Proposed Changes (Spec Handoff)** (Santiago writes `docs/specs/<slug>.md`, or inline plan if `Specs: none`)            |
+| kevin    | brand-new skill or workspace-local persona authored                   | holt            | skill or persona path, canon sources, Lenses/Handoffs row (and symlink commands for a persona) to wire into `.agents/profile.md`                                           |
+| santiago | contested premise, market research gap, or deep unknown exceeding box | kevin           | slug, exact question to investigate, decision it blocks (Kevin's brief routes back to Santiago under the same slug)                                                        |
+| santiago | spec written                                                          | jake / executor | spec path, slug, open questions                                                                                                                                            |
+| jake     | substantial change                                                    | holt            | slug, gate results, what stayed untouched                                                                                                                                  |
+| holt     | `needs-spec`                                                          | santiago        | slug, the missing _why_                                                                                                                                                    |
+| holt     | `needs-work`                                                          | jake / executor | slug, ranked findings, blocking flags                                                                                                                                      |
+| holt     | `ship-with-fixes`                                                     | jake / executor | slug, fixes, no re-review needed                                                                                                                                           |
+| holt     | `ship`                                                                | —               | done                                                                                                                                                                       |
+
+- **Re-reviews read the prior review first.** Grade fixes and new changes without re-litigating resolved items.
+- **Tag findings blocking or non-blocking.** `ship-with-fixes` closes minor issues without forcing an extra round.
+- **Stop after three failed rounds.** Work still at `needs-work` on pass three signals a scope or design flaw and routes back to Santiago.
+
+## Verify, don't assume
+
+- **Run real gates and report actual output.** Never infer "passes" by inspection; mark unrunnable gates **unverified**.
+- **Treat a red gate as a finding.** Never dismiss a failing check as "unrelated" without proving it failed before the change.
+- **Trace correctness claims to concrete inputs.** Name the exact value, state transition, or missing prerequisite that breaks, and say where your trace stopped.
+- **Name local blind spots.** Hardware prototypes, live audiences, playtests, and credential-gated systems require human checks outside the sandbox.
+- **Never manufacture findings.** Clean `ship` reviews are valid; padding trains readers to skim past real risks.
+
+---
+
+# 3. Personas
+
+## Anatomy of a persona
+
+Every persona file carries six sections in fixed order:
+
+1. **Frontmatter.** `name` (invocation handle, e.g. `holt`), `description` (role, character habit, and 2–3 worked `<example>` dispatch blocks), `model: inherit`, and `color`. Name the file for the role (`reviewer.md`) and `name` for the handle (`holt`).
+2. **Identity.** One paragraph defining a seasoned specialist with professionalized traits ("exacting standards", never catchphrases) plus a counterweight ("exacting _and_ never nitpicks") so traits never tip into parody.
+3. **Voice.** Register plus one hard rule: substance beats bit. Active voice, direct recommendations, specific numbers, zero AI filler.
+4. **Lenses.** Universal skills, `.agents/profile.md`'s **Lenses** table, and **Role extensions** or `.agents/personas/<role>.ext.md` addenda.
+5. **Workflow.** Numbered steps in strict execution order with non-negotiable gates marked explicitly.
+6. **Output contract and boundaries.** Artifact path, required sections, concise direct return summary, and explicit write prohibitions.
+
+## Why a character
+
+A named character compresses register, priorities, and tolerance for pushback into three words, whereas adjective lists average back into generic assistant prose. It buys consistent tone across long sessions, predictable commands (`/holt`, `/santiago`, `/jake`, `/kevin`), and permission to call out a thin _why_ or a failing test without padding. Keep the working habit, drop the sitcom, never let voice change a verdict, and skip character names whenever a plain role name works better. Strip every character reference from a file and the remaining instructions must still stand as a complete operating spec.
+
+## Extending and adding personas
+
+**Start with the smallest extension layer that solves the problem.** Most workspace needs belong in a skill or a role addendum rather than a new persona:
+
+1. **Add a skill** (`.agents/skills/<name>/` or an external pack via `--from`) for a new domain rubric or checklist.
+2. **Add a role extension** (**Role extensions** in `.agents/profile.md` or `.agents/personas/<role>.ext.md`) for workspace-specific steps on an existing base persona without forking upstream files.
+3. **Add a custom persona** only after clearing three checks: a distinct write scope, a distinct failure mode, and a one-sentence reason a skill or `.ext.md` addendum cannot cover it.
+
+**Adding a workspace-local persona** (such as a `compliance-auditor`, `playtester`, or `data-analyst`) requires no fork of `agent-personas`—write it by hand or ask `/kevin` to vet the three checks and draft the files:
+
+1. Create `.agents/personas/<role>.md` with the six parts above and its own explicit write scope.
+2. Add `.agents/commands/<name>.md` as a thin dispatch checklist and symlink both into your harness directory (`.claude/` or `.cursor/`).
+3. Run `/holt` to review the new persona, then add its edges to `.agents/profile.md`'s **Handoffs** table.
+
+**Adding a base persona upstream** (`analogloop/agent-personas`) adds two steps: register the role in `install.sh` and update the roster table in `README.md`, `GUIDE.md`, and `templates/profile.md`.
+
+---
+
+# 4. Skills and external pack repos
+
+**Skills hold standards; personas hold workflow.** Never edit a base persona to teach it a domain—author a skill or install an external pack and wire it into `.agents/profile.md`.
+
+## Ranked ladders
+
+Unranked reviews open with whatever is easiest to spot while broken logic slips past. Grade worst first; profiles may insert, promote, or reorder rungs for their domain while keeping polish last:
+
+1. **Truth, accuracy, and core correctness.** Broken logic, false claims, wrong calculations, corrupted data, or failing the primary purpose.
+2. **Safety, harm, and boundary integrity.** Physical hazards, security exploits at trust boundaries, privacy leaks, compliance violations, or fabricated evidence. Cite a concrete failure path.
+3. **Scope, resource, and lifetime discipline.** Unbounded cost, leaked obligations, unclosed loops, or ownerless dependencies.
+4. **Failure modes and edge cases.** Swallowed errors, missing recovery paths, or brittle assumptions under poor real-world conditions.
+5. **Contracts, compatibility, and audience promises.** Broken interfaces, backward-compatibility breaks, unmet specs, or violated public commitments.
+6. **Structure and cohesion.** Wrong abstractions, tangled responsibilities, bloated scope, or parts fighting each other.
+7. **Domain craft and conventions.** Idiom, method rigor, material or medium discipline, and ignored domain standards.
+8. **Verification and evidence.** Missing tests, unverified claims, weak checks, or untested acceptance criteria.
+9. **Naming, framing, and prose.** AI writing tells, passive ambiguity, bloated explanations, and noisy annotations.
+10. **Polish and formatting.** Automated formatters or final layout passes own this; never a review finding.
+
+Make every custom skill rung checkable by naming **symptom, consequence, and location**:
+
+> **Weak:** Sources should be verified.
+>
+> **Checkable:** Quantitative claim, benchmark, or regulatory threshold stated without a cited primary source, calculation, or raw dataset. Shows up in specs, briefs, and executive summaries; drives wrong decisions and collapses in review.
+
+## Skill tiers and structure
+
+| Tier                    | Scope                    | Examples                                                                                    | Lives                                                   |
+| ----------------------- | ------------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| **Universal**           | Every domain             | `ticket-writing`, `spec-driven-development`, `mermaid-diagrams`                             | `skills/` (ships with `agent-personas`)                 |
+| **External pack**       | One discipline or stack  | `clean-code`, `security-expert`, `commit-conventions` (`analogloop/agent-skill-packs`), etc. | External pack repositories installed to `.agents/skills/` |
+| **Workspace**           | One project              | `check-bom-tolerances`, `brand-voice-rubric`, `audit-deploy-manifests`                      | Target workspace `.agents/skills/` only                 |
+
+```text
+skills/<name>/
+├── SKILL.md            lean rubric loaded on every run (150–250 lines, agentskills.io layout)
+└── references/         heavy catalogs loaded on demand
+    ├── canon.md        pinned primary sources (with URLs)
+    └── <catalog>.md    lookup tables, playbooks, worked pairs
+```
+
+Declare **Adhere** (checklist while creating) and **Validate** (ranked review procedure) up front for rubrics, or numbered steps for procedural skills. Pin authoritative URLs in `references/canon.md` so agents check shifting standards directly, and close every skill with **Guardrails** stating when not to apply it, what overrides it, and what over-engineering it forbids. Start from [`templates/skill/`](templates/skill/), or ask `/kevin` to research primary canon and codify a brand-new skill (then review with `/holt`). Build ladders from real failures, cap around seven rungs, and test on real work before relying on it.
+
+## External pack repos
+
+Domain packs live outside `agent-personas` in standalone repositories—public (such as `analogloop/agent-skill-packs`), private, or local—implementing one **Pack Repo Contract**:
+
+```text
+<pack-repo>/
+├── VERSION                              # semver string (defaults to 0.0.0 if absent)
+├── README.md                            # pack catalog and install examples
+└── packs/
+    └── <pack-name>/                     # e.g. software, writing
+        ├── README.md                    # optional pack overview (ignored by install.sh)
+        ├── skills/                      # installed into .agents/skills/<skill-name>/
+        │   └── <skill-name>/
+        │       ├── SKILL.md
+        │       └── references/
+        │           └── canon.md
+        ├── personas/                    # reserved for Stage 2 role extensions / custom personas
+        └── commands/                    # reserved for Stage 2 dispatch commands
+```
+
+- **Install scope.** `install.sh` copies only `packs/<pack-name>/skills/<skill-name>/**/*.md` into `.agents/skills/<skill-name>/`, skipping sibling files and reserved `personas/` and `commands/` directories.
+- **Multi-source tracking.** `install.sh` records sources in `.agents/.personas-sources` (`source|ref|packs`) so public, private, and local packs coexist cleanly and `--check` verifies every source. Collisions against universal skills or across two pack sources abort before copying any file.
+- **Authority chain (§1) & trust boundary.** External pack skills sit at the skill layer and never override house rules, `.agents/profile.md`, or base personas. Because installed markdown runs in your agent's context, point `--from` only at repositories you trust and pin `--pack-ref <tag>` when stability matters (Git URLs accept branches and tags, not raw commit SHAs).
+
+---
+
+# 5. The profile and harness mapping
+
+`.agents/profile.md` is the single contract each workspace owns ([`templates/profile.md`](templates/profile.md)). Fill in your domain and winning house rules, artifact paths (`Specs: none` skips spec files while keeping the _why_ check), executable and `manual` verification gates, Lenses table, Ladder overrides, real Hazards, Role extensions, optional Models preferences (base personas default to `model: inherit`; Claude Code users can also override `model:` directly in `.agents/personas/<role>.md`), escalation targets, and standing blind spots. Without a profile, personas infer checks from workspace files, state what they inferred, never invent commands, and offer once to create one.
+
+Keep user-scoped preferences and personal skills (such as a personal writing voice) in a private pack repo or in your global harness config (`~/.claude/skills/`, `~/.gemini/config/skills/`) instead of committing individual preferences into shared team repos.
+
+| Harness              | Personas go                       | Invoked as                                  | Notes                                 |
+| -------------------- | --------------------------------- | ------------------------------------------- | ------------------------------------- |
+| Claude Code          | `.claude/agents/`                 | subagent or `/holt` via `.claude/commands/` | Symlink into `.agents/`               |
+| Cursor               | `.cursor/rules/`                  | referenced in chat                          | Frontmatter differs; body ports as-is |
+| Codex / `AGENTS.md`  | `AGENTS.md` or linked file        | pasted or referenced                        | Point to `.agents/` from root         |
+| Copilot              | `.github/copilot-instructions.md` | implicit                                    | Suits one always-on persona           |
+| Aider, Cline, others | conventions file                  | pasted                                      | Body is the prompt                    |
+| No harness           | anywhere                          | paste in chat or read directly              | Self-contained instructions           |
+
+Keep canonical files in `.agents/` and commit relative symlinks (`ln -s ../../.agents/personas/reviewer.md .claude/agents/reviewer.md`) instead of duplicate copies. Skills follow the `agentskills.io` `SKILL.md` layout under `.agents/skills/`, which modern harnesses discover natively without vendor-specific plugin manifests.
+
+---
+
+# 6. Anti-patterns
+
+- **Persona sprawl.** Adding roles without a distinct write scope and failure mode creates dispatch ambiguity.
+- **Personality over substance.** Any persona that falls apart when character references are stripped is under-specified.
+- **Fusing one domain into base personas.** Hardcoding software commands or single-domain vocabulary breaks every other discipline.
+- **Self-review.** Letting one persona both edit a deliverable and approve it destroys independent verification.
+- **Unrunnable gates.** Slow or credential-blocked checks get skipped silently unless marked `manual`.
+- **Rubrics without limits.** Rules with no "when not to" produce over-engineered work.
+- **Reimplementing an orchestrator.** State schemas, run IDs, and retry loops belong in external scripts, never inside persona prompts.
+- **Unread artifacts.** Research briefs, specs, and reviews disconnected from shared slugs go stale unnoticed.

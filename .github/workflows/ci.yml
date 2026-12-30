@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run shellcheck (Ubuntu)
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh templates/docs-index.sh tests/test-install.sh tests/test-docs.sh
+
+      - name: Run installer POSIX test suite
+        run: sh tests/test-install.sh
+
+      - name: Run docs, links, and invariants suite
+        run: sh tests/test-docs.sh
